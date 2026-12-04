@@ -1,0 +1,60 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  *, *::before, *::after { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body { margin: 0; font-family: 'Inter', sans-serif; background: #0a0205; color: #fff; -webkit-font-smoothing: antialiased; }
+  select option { background: #1a0507; color: #fff; }
+}
+
+@layer components {
+  .glass {
+    background: linear-gradient(135deg, rgba(255,255,255,0.05) 0%, rgba(255,255,255,0.02) 100%);
+    border: 1px solid rgba(255,255,255,0.1);
+    backdrop-filter: blur(20px);
+    box-shadow: 0 20px 60px rgba(0,0,0,0.5), inset 0 1px 0 rgba(255,255,255,0.08);
+  }
+  .btn-red {
+    background: linear-gradient(135deg, #E51D24 0%, #9B0F14 100%);
+    box-shadow: 0 4px 20px rgba(229,29,36,0.4);
+    transition: box-shadow 0.2s, transform 0.1s;
+  }
+  .btn-red:hover { box-shadow: 0 8px 30px rgba(229,29,36,0.6); }
+  .btn-red:active { transform: scale(0.98); }
+  .input-dark {
+    background: rgba(255,255,255,0.05);
+    border: 1px solid rgba(255,255,255,0.15);
+    color: white;
+    transition: border-color 0.2s, box-shadow 0.2s;
+  }
+  .input-dark:focus {
+    outline: none;
+    border-color: rgba(229,29,36,0.6);
+    box-shadow: 0 0 0 3px rgba(229,29,36,0.15);
+  }
+  .input-dark::placeholder { color: rgba(255,255,255,0.3); }
+  .accent-line {
+    background: linear-gradient(90deg, transparent 0%, #E51D24 40%, #FF5A5A 60%, transparent 100%);
+    height: 2px;
+  }
+}
+
+/* Particle background */
+.particle {
+  position: absolute;
+  border-radius: 50%;
+  animation: particleFloat linear infinite;
+  pointer-events: none;
+}
+@keyframes particleFloat {
+  0%   { transform: translateY(100vh) scale(0); opacity: 0; }
+  10%  { opacity: 1; }
+  90%  { opacity: 0.3; }
+  100% { transform: translateY(-100px) scale(1); opacity: 0; }
+}
+@keyframes shimmer {
+  0%   { background-position: -200% 0; }
+  100% { background-position: 200% 0; }
+}
