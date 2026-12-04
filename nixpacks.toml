@@ -6,3 +6,5 @@ cmds = ["cd frontend && npm install && npm run build && cp -r dist ../dist"]
 
 [start]
 cmd = "gunicorn app:app --bind 0.0.0.0:$PORT"
+
+# deploy
