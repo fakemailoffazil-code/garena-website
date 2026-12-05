@@ -1,6 +1,6 @@
 """
 Garena Bind Manager — Flask API
-Railyway deployment: Flask API + PostgreSQL
+Railway deployment: Flask API + PostgreSQL
 """
 
 import os, re, json, time, hashlib, secrets, logging
@@ -58,24 +58,26 @@ CORS(app, resources={r"/api/*": {"origins": "*"}})
 # ── Database FIXED for Railway ────────────────────────────────────────────────
 def get_db():
     if not PG_AVAILABLE or not DATABASE_URL:
+        log.warning("DB Error: PG_AVAILABLE or DATABASE_URL is missing!")
         return None
     try:
-        # 1. Agar URL mein sslmode pehle se hai, toh directly connect karo
-        if "sslmode=require" in DATABASE_URL:
-            conn = psycopg2.connect(DATABASE_URL)
-        # 2. Agar nahi hai, toh bina sslmode ke try karo (Railway Internal URL ke liye)
-        elif "railway.internal" in DATABASE_URL or "postgres.railway" in DATABASE_URL:
-            conn = psycopg2.connect(DATABASE_URL)
-        # 3. Public URL ke liye sslmode require lagao
+        # Railway Postgres URL ko clean karo (agar usme aage-peeche space ya quotes hain)
+        db_url = DATABASE_URL.strip().strip("'").strip('"')
+        
+        # Agar URL internal hai, toh bina sslmode ke connect karo
+        if "sslmode" in db_url:
+            conn = psycopg2.connect(db_url)
+        elif "railway.internal" in db_url or "postgres.railway" in db_url:
+            conn = psycopg2.connect(db_url)
         else:
-            conn = psycopg2.connect(DATABASE_URL, sslmode="require")
+            conn = psycopg2.connect(db_url, sslmode="require")
         return conn
     except Exception as e:
         log.error(f"DB connect failed: {e}")
-        # Fallback: ek aur baar bina sslmode ke try karo (agar URL mein ?sslmode= ho toh hata kar)
+        # Fallback: Forcefully remove sslmode and try again
         try:
-            if "?sslmode=require" in DATABASE_URL:
-                fallback_url = DATABASE_URL.replace("?sslmode=require", "")
+            if "sslmode=require" in db_url:
+                fallback_url = db_url.replace("?sslmode=require", "").replace("&sslmode=require", "")
                 conn = psycopg2.connect(fallback_url)
                 return conn
         except Exception as e2:
@@ -88,38 +90,42 @@ def init_db():
         log.warning("No DB — skipping init")
         return
     cur = conn.cursor()
-    cur.execute("""
-        CREATE TABLE IF NOT EXISTS users (
-            id          SERIAL PRIMARY KEY,
-            username    TEXT UNIQUE NOT NULL,
-            email       TEXT UNIQUE NOT NULL,
-            password    TEXT NOT NULL,
-            credits     INTEGER NOT NULL DEFAULT 0,
-            is_banned   BOOLEAN NOT NULL DEFAULT FALSE,
-            is_admin    BOOLEAN NOT NULL DEFAULT FALSE,
-            created_at  TIMESTAMP DEFAULT NOW()
-        );
-        CREATE TABLE IF NOT EXISTS transactions (
-            id          SERIAL PRIMARY KEY,
-            username    TEXT NOT NULL,
-            utr         TEXT UNIQUE NOT NULL,
-            amount      INTEGER NOT NULL,
-            credits     INTEGER NOT NULL,
-            status      TEXT NOT NULL DEFAULT 'pending',
-            submitted_at TIMESTAMP DEFAULT NOW(),
-            resolved_at  TIMESTAMP
-        );
-        CREATE TABLE IF NOT EXISTS otp_log (
-            id          SERIAL PRIMARY KEY,
-            username    TEXT NOT NULL,
-            email       TEXT NOT NULL,
-            sent_at     TIMESTAMP DEFAULT NOW()
-        );
-    """)
-    conn.commit()
-    cur.close()
-    conn.close()
-    log.info("DB initialized")
+    try:
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS users (
+                id          SERIAL PRIMARY KEY,
+                username    TEXT UNIQUE NOT NULL,
+                email       TEXT UNIQUE NOT NULL,
+                password    TEXT NOT NULL,
+                credits     INTEGER NOT NULL DEFAULT 0,
+                is_banned   BOOLEAN NOT NULL DEFAULT FALSE,
+                is_admin    BOOLEAN NOT NULL DEFAULT FALSE,
+                created_at  TIMESTAMP DEFAULT NOW()
+            );
+            CREATE TABLE IF NOT EXISTS transactions (
+                id          SERIAL PRIMARY KEY,
+                username    TEXT NOT NULL,
+                utr         TEXT UNIQUE NOT NULL,
+                amount      INTEGER NOT NULL,
+                credits     INTEGER NOT NULL,
+                status      TEXT NOT NULL DEFAULT 'pending',
+                submitted_at TIMESTAMP DEFAULT NOW(),
+                resolved_at  TIMESTAMP
+            );
+            CREATE TABLE IF NOT EXISTS otp_log (
+                id          SERIAL PRIMARY KEY,
+                username    TEXT NOT NULL,
+                email       TEXT NOT NULL,
+                sent_at     TIMESTAMP DEFAULT NOW()
+            );
+        """)
+        conn.commit()
+        log.info("DB initialized successfully!")
+    except Exception as e:
+        log.error(f"Table creation failed: {e}")
+    finally:
+        cur.close()
+        conn.close()
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
 def hash_password(pw: str) -> str:
@@ -216,10 +222,18 @@ def garena_post(endpoint: str, data: dict, extra_headers: dict = None):
     except Exception as e:
         return {"ok": False, "error": str(e)}
 
-# ── Health ────────────────────────────────────────────────────────────────────
+# ── Health & Debug ────────────────────────────────────────────────────────────
 @app.route("/health")
 def health():
     return jsonify({"status": "ok", "db": PG_AVAILABLE and bool(DATABASE_URL)})
+
+@app.route("/test_db")
+def test_db():
+    conn = get_db()
+    if conn:
+        conn.close()
+        return "Database Connected Successfully! 🚀"
+    return f"Database Failed! URL starts with: {DATABASE_URL[:15]}... Check Logs."
 
 # ═════════════════════════════════════════════════════════════════════════════
 #  AUTH
@@ -314,7 +328,6 @@ def auth_me():
         "created_at": str(user["created_at"]),
     })
 
-# Admin login (separate — returns admin JWT)
 @app.route("/api/auth/admin-login", methods=["POST"])
 def admin_login():
     data = request.json or {}
@@ -359,7 +372,6 @@ def submit_utr():
     if not conn:
         return jsonify({"ok": False, "error": "DB unavailable"}), 503
 
-    # Check duplicate UTR
     cur = conn.cursor(cursor_factory=RealDictCursor)
     cur.execute("SELECT id,status FROM transactions WHERE utr=%s", (utr,))
     existing = cur.fetchone()
@@ -368,7 +380,6 @@ def submit_utr():
         status_map = {"pending": "pending review", "approved": "already approved", "rejected": "rejected"}
         return jsonify({"ok": False, "error": f"UTR already submitted — {status_map.get(existing['status'], existing['status'])}"}), 409
 
-    # Insert transaction
     cur.execute(
         "INSERT INTO transactions (username,utr,amount,credits,status) VALUES (%s,%s,%s,%s,'pending')",
         (request.username, utr, amount, credits)
@@ -376,7 +387,6 @@ def submit_utr():
     conn.commit()
     cur.close(); conn.close()
 
-    # Notify owner on Telegram
     notify_owner(
         f"💰 <b>New Payment</b>\n"
         f"User: <code>{request.username}</code>\n"
@@ -401,7 +411,6 @@ def payment_history():
     )
     rows = cur.fetchall()
     cur.close(); conn.close()
-    # Normalize: expose submitted_at as created_at for frontend compatibility
     result = []
     for r in rows:
         d = dict(r)
@@ -428,7 +437,6 @@ def web_resubscribe():
     if not conn:
         return jsonify({"ok": False, "error": "DB unavailable"}), 503
 
-    # Check credits
     user = get_user(conn, request.username)
     if not user:
         conn.close()
@@ -437,7 +445,6 @@ def web_resubscribe():
         conn.close()
         return jsonify({"ok": False, "error": "Insufficient credits", "need_credits": True}), 402
 
-    # Deduct 1 credit atomically
     cur = conn.cursor()
     cur.execute(
         "UPDATE users SET credits=credits-1 WHERE username=%s AND credits>0 RETURNING credits",
@@ -448,7 +455,6 @@ def web_resubscribe():
         conn.rollback(); cur.close(); conn.close()
         return jsonify({"ok": False, "error": "Insufficient credits", "need_credits": True}), 402
 
-    # Send OTP to Garena
     params = {
         "username": username_garena,
         "email": email,
@@ -471,7 +477,6 @@ def web_resubscribe():
             data=params, headers=headers, timeout=15
         )
         if r.status_code == 403:
-            # Refund credit
             cur.execute("UPDATE users SET credits=credits+1 WHERE username=%s", (request.username,))
             conn.commit(); cur.close(); conn.close()
             return jsonify({"ok": False, "captcha_required": True,
@@ -483,20 +488,17 @@ def web_resubscribe():
 
         j = r.json()
         if j.get("result") == 0:
-            # Log OTP send
             cur.execute(
                 "INSERT INTO otp_log (username,email) VALUES (%s,%s)",
                 (request.username, email)
             )
             conn.commit()
-            # Return remaining credits
             cur2 = conn.cursor()
             cur2.execute("SELECT credits FROM users WHERE username=%s", (request.username,))
             cr = cur2.fetchone()
             cur2.close(); cur.close(); conn.close()
             return jsonify({"ok": True, "message": "OTP sent to your email!", "credits_remaining": cr[0] if cr else 0})
 
-        # Garena error — refund
         cur.execute("UPDATE users SET credits=credits+1 WHERE username=%s", (request.username,))
         conn.commit(); cur.close(); conn.close()
         return jsonify({"ok": False, "error": j.get("msg") or j.get("error") or "Garena error"})
@@ -668,7 +670,7 @@ def admin_transactions():
 def admin_approve_utr():
     data = request.json or {}
     utr    = (data.get("utr") or "").strip().upper()
-    action = (data.get("action") or "approve").strip()  # approve | reject
+    action = (data.get("action") or "approve").strip()
     if not utr:
         return jsonify({"ok": False, "error": "UTR required"}), 400
 
@@ -881,10 +883,8 @@ def revoke_token():
 @app.route("/api/token_details", methods=["POST"])
 @require_api_key
 def token_details():
-    """Return UID, nickname, region and other info for a given access_token."""
     d = request.json or {}
     token = d.get("access_token", "")
-    # Get user info from Garena
     j = _garena("/openapi/user/info/get", {"access_token": token})
     if j.get("code") == 0:
         data = j.get("data", {})
@@ -904,15 +904,12 @@ def token_details():
 @app.route("/api/update_bio", methods=["POST"])
 @require_api_key
 def update_bio():
-    """Short bio via access_token (bot calls this for UpdateBio feature)."""
     d = request.json or {}
     access_token = d.get("access_token", "")
     bio = d.get("bio", "")
-    # Try plain first; fall back to AES if endpoint requires it
     j = _garena("/openapi/user/bio/update", {"access_token": access_token, "bio": bio})
     if j.get("code") == 0:
         return jsonify({"ok": True})
-    # AES fallback
     if AES_AVAILABLE:
         try:
             cipher = AES.new(AES_KEY, AES.MODE_CBC, AES_IV)
@@ -924,9 +921,6 @@ def update_bio():
             return jsonify({"ok": False, "error": str(e)})
     return jsonify({"ok": False, "error": j.get("message"), "code": j.get("code")})
 
-# ── NEW: Player info endpoint (platform, visit, bio) ─────────────────────────
-# Calls Garena's GetPlayerPersonalShow proto API.
-# Region → server host mapping (best-effort; verify on actual traffic).
 _FF_HOSTS = {
     "IND": "https://client.ind.freefire.garena.com",
     "BD":  "https://client.bd.freefire.garena.com",
@@ -948,20 +942,12 @@ _FF_HEADERS = {
 }
 
 def _ff_player(uid: str, region: str) -> dict:
-    """
-    Fetch player info from Garena's internal FF API.
-    Returns parsed dict or {"ok": False, "error": "..."}.
-    Endpoint: POST /GetPlayerPersonalShow  (region-specific host)
-    -- IMPORTANT: exact endpoint path & payload must be confirmed from actual
-       network traffic. This is based on community research; verify before deploy.
-    """
     host = _FF_HOSTS.get(region.upper(), _FF_HOSTS["IND"])
     url  = f"{host}/GetPlayerPersonalShow"
     payload = {"uid": int(uid), "region": region.upper()}
     try:
         r = _req.post(url, json=payload, headers=_FF_HEADERS, timeout=12)
         data = r.json()
-        # Garena wraps in {"basicInfo": {...}, "socialinfo": {...}, ...}
         basic  = data.get("basicInfo", data)
         social = data.get("socialinfo", {})
         return {
@@ -971,7 +957,7 @@ def _ff_player(uid: str, region: str) -> dict:
             "level":        basic.get("level", 0),
             "exp":          basic.get("exp", 0),
             "region":       basic.get("region", region),
-            "externaltype": basic.get("externaltype", 0),   # platform
+            "externaltype": basic.get("externaltype", 0),
             "account_type": basic.get("accountType", 0),
             "bio_msg":      basic.get("selfSignature") or social.get("selfSignature", ""),
             "visit_count":  social.get("profilevisitCount", 0),
@@ -984,18 +970,15 @@ def _ff_player(uid: str, region: str) -> dict:
 @app.route("/api/ff_info", methods=["GET"])
 @require_api_key
 def ff_info():
-    """GET /api/ff_info?uid=&region=  — used by bot for platform/visit/bio."""
     uid    = request.args.get("uid", "").strip()
     region = request.args.get("region", "IND").strip().upper()
     if not uid.isdigit():
         return jsonify({"ok": False, "error": "Invalid UID"}), 400
     return jsonify(_ff_player(uid, region))
 
-# ── NEW: Send visit ───────────────────────────────────────────────────────────
 @app.route("/api/send_visit", methods=["POST"])
 @require_api_key
 def send_visit():
-    """POST {uid, region} — sends a profile visit to that player."""
     d      = request.json or {}
     uid    = str(d.get("uid", "")).strip()
     region = d.get("region", "IND").strip().upper()
@@ -1011,21 +994,17 @@ def send_visit():
     except Exception as e:
         return jsonify({"ok": False, "error": str(e)})
 
-# ── NEW: Set long bio ─────────────────────────────────────────────────────────
 @app.route("/api/set_long_bio", methods=["POST"])
 @require_api_key
 def set_long_bio():
-    """POST {access_token, bio} — sets long bio via Garena openapi."""
     d = request.json or {}
     j = _garena("/openapi/user/longbio/update",
                 {"access_token": d.get("access_token", ""), "bio": d.get("bio", "")})
     return jsonify({"ok": j.get("code") == 0, "error": j.get("message"), "code": j.get("code")})
 
-# ── NEW: Get token details (FIXED: Changed function name to avoid duplicate) ──
-@app.route("/api/token_details", methods=["POST"])
+@app.route("/api/token_details_new", methods=["POST"])
 @require_api_key
 def get_token_details():
-    """POST {access_token} — returns UID, nickname, region from token."""
     d = request.json or {}
     j = _garena("/openapi/user/info/get", {"access_token": d.get("access_token", "")})
     if j.get("code") == 0:
@@ -1040,11 +1019,9 @@ def get_token_details():
         }})
     return jsonify({"ok": False, "error": j.get("message"), "code": j.get("code")})
 
-# ── NEW: Send single unsubscribe OTP ─────────────────────────────────────────
 @app.route("/api/send_unsubscribe_otp", methods=["POST"])
 @require_api_key
 def send_unsubscribe_otp():
-    """POST {access_token} — triggers single unsubscribe OTP to bound email."""
     d = request.json or {}
     j = _garena("/openapi/account/resubscribe/sendOtp",
                 {"access_token": d.get("access_token", "")})
@@ -1069,16 +1046,11 @@ def how_to_use():
     )
     return jsonify({"ok": True, "guide": guide})
 
-# ── Serve files from public/ (QR codes etc.) ─────────────────────────────────
 PUBLIC_DIR = os.path.join(os.path.dirname(__file__), "public")
 @app.route("/public/<path:filename>")
 def serve_public(filename):
     return send_from_directory(PUBLIC_DIR, filename)
 
-# React's vite build copies public/ into dist/ automatically,
-# so /qr_50.jpg and /qr_100.jpg will also work from dist/ after build.
-
-# ── SPA fallback (serve React app for all non-API routes) ────────────────────
 @app.route("/", defaults={"path": ""})
 @app.route("/<path:path>")
 def serve_spa(path):
@@ -1089,13 +1061,11 @@ def serve_spa(path):
         return send_from_directory(app.static_folder, "index.html")
     return jsonify({"status": "Garena API running", "ui": "Build React app and place dist/ here"})
 
-# ── Startup ───────────────────────────────────────────────────────────────────
 if __name__ == "__main__":
     init_db()
     port = int(os.environ.get("PORT", 5000))
     app.run(host="0.0.0.0", port=port, debug=False)
 
-# For gunicorn: init DB on import
 with app.app_context():
     try:
         init_db()
