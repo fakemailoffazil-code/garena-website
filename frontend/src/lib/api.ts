@@ -21,7 +21,7 @@ async function req<T>(method: string, path: string, body?: unknown, auth = true)
     const json = await res.json();
     return json as T & { ok: boolean };
   } catch (e) {
-    return { ok: false, error: 'Network error' } as T & { ok: boolean };
+    return { ok: false, error: 'Network error' } as unknown as T & { ok: boolean };
   }
 }
 
