@@ -1,6 +1,6 @@
 """
 Garena Bind Manager — Flask API
-Railway deployment: Flask API + PostgreSQL
+Railyway deployment: Flask API + PostgreSQL
 """
 
 import os, re, json, time, hashlib, secrets, logging
