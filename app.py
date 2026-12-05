@@ -55,15 +55,31 @@ log = logging.getLogger(__name__)
 app = Flask(__name__, static_folder="dist", static_url_path="")
 CORS(app, resources={r"/api/*": {"origins": "*"}})
 
-# ── Database ──────────────────────────────────────────────────────────────────
+# ── Database FIXED for Railway ────────────────────────────────────────────────
 def get_db():
     if not PG_AVAILABLE or not DATABASE_URL:
         return None
     try:
-        conn = psycopg2.connect(DATABASE_URL, sslmode="require")
+        # 1. Agar URL mein sslmode pehle se hai, toh directly connect karo
+        if "sslmode=require" in DATABASE_URL:
+            conn = psycopg2.connect(DATABASE_URL)
+        # 2. Agar nahi hai, toh bina sslmode ke try karo (Railway Internal URL ke liye)
+        elif "railway.internal" in DATABASE_URL or "postgres.railway" in DATABASE_URL:
+            conn = psycopg2.connect(DATABASE_URL)
+        # 3. Public URL ke liye sslmode require lagao
+        else:
+            conn = psycopg2.connect(DATABASE_URL, sslmode="require")
         return conn
     except Exception as e:
         log.error(f"DB connect failed: {e}")
+        # Fallback: ek aur baar bina sslmode ke try karo (agar URL mein ?sslmode= ho toh hata kar)
+        try:
+            if "?sslmode=require" in DATABASE_URL:
+                fallback_url = DATABASE_URL.replace("?sslmode=require", "")
+                conn = psycopg2.connect(fallback_url)
+                return conn
+        except Exception as e2:
+            log.error(f"DB fallback failed: {e2}")
         return None
 
 def init_db():
