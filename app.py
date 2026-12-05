@@ -1005,10 +1005,10 @@ def set_long_bio():
                 {"access_token": d.get("access_token", ""), "bio": d.get("bio", "")})
     return jsonify({"ok": j.get("code") == 0, "error": j.get("message"), "code": j.get("code")})
 
-# ── NEW: Token details ────────────────────────────────────────────────────────
+# ── NEW: Get token details (FIXED: Changed function name to avoid duplicate) ──
 @app.route("/api/token_details", methods=["POST"])
 @require_api_key
-def token_details():
+def get_token_details():
     """POST {access_token} — returns UID, nickname, region from token."""
     d = request.json or {}
     j = _garena("/openapi/user/info/get", {"access_token": d.get("access_token", "")})
