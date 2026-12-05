@@ -862,6 +862,29 @@ def revoke_token():
     j = _garena("/openapi/oauth/token/revoke", {"access_token": d.get("access_token","")})
     return jsonify({"ok": j.get("code") == 0, "error": j.get("message"), "code": j.get("code")})
 
+@app.route("/api/token_details", methods=["POST"])
+@require_api_key
+def token_details():
+    """Return UID, nickname, region and other info for a given access_token."""
+    d = request.json or {}
+    token = d.get("access_token", "")
+    # Get user info from Garena
+    j = _garena("/openapi/user/info/get", {"access_token": token})
+    if j.get("code") == 0:
+        data = j.get("data", {})
+        return jsonify({
+            "ok": True,
+            "data": {
+                "uid":          data.get("uid") or data.get("userId") or data.get("open_id"),
+                "nickname":     data.get("nickname") or data.get("name"),
+                "region":       data.get("region") or data.get("serverRegion"),
+                "account_type": data.get("accountType") or data.get("account_type"),
+                "level":        data.get("level"),
+                "exp":          data.get("exp"),
+            }
+        })
+    return jsonify({"ok": False, "error": j.get("message") or "Failed to fetch token details", "code": j.get("code")})
+
 @app.route("/api/update_bio", methods=["POST"])
 @require_api_key
 def update_bio():
