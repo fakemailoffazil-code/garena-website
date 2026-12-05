@@ -1,7 +1,7 @@
 {
   "build": {
     "builder": "NIXPACKS",
-    "buildCommand": "cd frontend && npm install && npm run build && cp -r dist ../dist",
+    "buildCommand": "cd frontend && npm install && npm run build && cp -r dist/ ../dist",
     "nixpacksConfigPath": "nixpacks.toml"
   },
   "deploy": {
